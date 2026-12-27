@@ -6,7 +6,6 @@
 build/
 
 # Ignore the flutter web app directory
-web/app
 
 # Directory created by dartdoc
 doc/api/
@@ -22,3 +21,4 @@ config/firebase_service_account_key.json
 
 # SQLite databases created by the ephemeral test database
 **/sp_*.db*
+web/app
