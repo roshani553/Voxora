@@ -44,9 +44,16 @@ PitchReading detectPitch(
 }) {
   final n = samples.length;
 
+  var mean = 0.0;
+  for (final sample in samples) {
+    mean += sample;
+  }
+  if (n > 0) mean /= n;
+
   var sumSquares = 0.0;
-  for (final s in samples) {
-    sumSquares += s * s;
+  for (final sample in samples) {
+    final centered = sample - mean;
+    sumSquares += centered * centered;
   }
   final rms = n == 0 ? 0.0 : math.sqrt(sumSquares / n);
 
@@ -64,8 +71,8 @@ PitchReading detectPitch(
     var e1 = 0.0;
     var e2 = 0.0;
     for (var i = 0; i + lag < n; i++) {
-      final a = samples[i];
-      final b = samples[i + lag];
+      final a = samples[i] - mean;
+      final b = samples[i + lag] - mean;
       dot += a * b;
       e1 += a * a;
       e2 += b * b;
@@ -172,7 +179,7 @@ class PitchTracker {
       normalizedPitch: smoothed == null ? 0.0 : normalizePitch(smoothed),
       // Speech RMS is small, so scale it up. Tune this on a real mic.
       volume: (reading.volume * 4).clamp(0.0, 1.0),
-      steadiness: smoothed == null ? 0.0 : steadiness(_history),
+      steadiness: _history.length < 2 ? 0.0 : steadiness(_history),
       confidence: reading.confidence,
     );
   }

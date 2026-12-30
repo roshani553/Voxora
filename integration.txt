@@ -1,0 +1,2193 @@
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\client.dart =====
+import 'dart:async';
+
+import 'package:voxora_client/voxora_client.dart';
+import 'package:serverpod_auth_idp_flutter/serverpod_auth_idp_flutter.dart';
+import 'package:serverpod_flutter/serverpod_flutter.dart';
+
+// When you are running the app on a physical device, you need to set the
+// server URL to the IP address of your computer. You can find the IP
+// address by running `ipconfig` on Windows or `ifconfig` on Mac/Linux.
+//
+// You can set the variable when running or building your app like this:
+// E.g. `flutter run --dart-define=SERVER_URL=https://api.example.com/`.
+//
+// Otherwise, the server URL is fetched from the assets/config.json file or
+// defaults to http://$localhost:8080/ if not found.
+final serverUrl = getServerUrl();
+
+/// Sets up a global client object that can be used to talk to the server from
+/// anywhere in our app. The client is generated from your server code
+/// and is set up to connect to a Serverpod running on a local server on
+/// the default port. You will need to modify this to connect to staging or
+/// production servers.
+/// In a larger app, you may want to use the dependency injection of your choice
+/// instead of using a global client object. This is just a simple example.
+late final Client client;
+
+Future<void> initializeClient() async {
+  client = Client(await serverUrl)
+    ..connectivityMonitor = FlutterConnectivityMonitor()
+    ..authSessionManager = FlutterAuthSessionManager();
+  unawaited(client.auth.initialize());
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\driver.dart =====
+// This file is never meant to be used on real apps, just for development.
+// ignore: depend_on_referenced_packages
+import 'package:flutter_driver/driver_extension.dart';
+
+import 'main.dart' as app;
+
+void main() {
+  enableFlutterDriverExtension(
+    // Text entry emulation is disabled by default to allow manual usage of the
+    // app, but will be required for agents to type through the app. Set this
+    // parameter to true to switch from manual to automated usage.
+    enableTextEntryEmulation: false,
+  );
+  app.main();
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\main.dart =====
+import 'package:flutter/material.dart';
+import 'voxora/voxora_shell.dart';
+
+void main() {
+  runApp(const MaterialApp(
+    debugShowCheckedModeBanner: false,
+    home: VoxoraShell(),
+  ));
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\analyzer_screen.dart =====
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'theme.dart';
+
+class AnalyzerScreen extends StatefulWidget {
+  const AnalyzerScreen({super.key});
+  @override
+  State<AnalyzerScreen> createState() => _AnalyzerScreenState();
+}
+
+class _AnalyzerScreenState extends State<AnalyzerScreen> {
+  static const modes = ['Free talk', 'Presentation', 'Interview'];
+  String mode = modes.first;
+  Timer? timer;
+  int seconds = 0;
+  bool hasResult = false;
+
+  void toggle() {
+    if (timer != null) {
+      timer!.cancel();
+      setState(() {
+        timer = null;
+        hasResult = true;
+      });
+      return;
+    }
+    setState(() {
+      seconds = 0;
+      hasResult = false;
+      timer = Timer.periodic(
+          const Duration(seconds: 1), (_) => setState(() => seconds++));
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final recording = timer != null;
+    return VxPage(children: [
+      const PageHeader(
+          'Speech Analyzer', 'Record a talk and get speech scores and tips.',
+          centered: true),
+      Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+        for (final m in modes)
+          ChoiceChip(
+            label: Text(m),
+            selected: mode == m,
+            onSelected: recording ? null : (_) => setState(() => mode = m),
+          ),
+      ]),
+      GradientButton(recording ? 'Stop recording' : 'Start recording',
+          icon: recording ? Icons.stop_rounded : Icons.mic_rounded, onTap: toggle),
+      Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: Vx.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: recording ? Vx.pink : Vx.violet),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(recording ? Icons.mic_rounded : Icons.mic_off_rounded,
+                size: 18, color: recording ? Vx.pink : Vx.violet),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                  '${recording ? 'Demo recording' : 'Microphone not connected'}  '
+                  '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}'),
+            ),
+          ]),
+        ),
+      ),
+      Waveform(active: recording),
+      if (hasResult) ...[
+        const Text('Sample results, not an analysis of your voice'),
+        const EvenGrid(minWidth: 140, children: [
+          Metric('Voice score', '82'),
+          Metric('Clarity', '88%'),
+          Metric('Pace', '138 wpm'),
+          Metric('Volume', 'Good'),
+          Metric('Stability', '79%'),
+        ]),
+        const GlassCard(
+          child: Text('Sample tips: pause between ideas, and keep your volume '
+              'up at the end of sentences.'),
+        ),
+      ],
+    ]);
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\home_screen.dart =====
+import 'package:flutter/material.dart';
+import 'theme.dart';
+
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key, required this.onNavigate});
+  final ValueChanged<int> onNavigate;
+
+  static const _gap = 16.0;
+  static const _section = TextStyle(
+      fontFamily: 'Sora',
+      fontSize: 26,
+      height: 1.25,
+      letterSpacing: -0.4,
+      fontWeight: FontWeight.w800,
+      color: Colors.white);
+  static const _title = TextStyle(
+      fontSize: 19,
+      height: 1.3,
+      fontWeight: FontWeight.w700,
+      color: Colors.white);
+  static const _body =
+      TextStyle(fontSize: 16, height: 1.45, fontWeight: FontWeight.w500);
+  static const _label =
+      TextStyle(fontSize: 14, letterSpacing: 0.3, fontWeight: FontWeight.w600);
+
+  /// Equal-width columns that fill the whole row.
+  Widget _grid(int columns, List<Widget> children) => LayoutBuilder(
+        builder: (_, box) {
+          final w = (box.maxWidth - _gap * (columns - 1)) / columns;
+          return Wrap(spacing: _gap, runSpacing: _gap, children: [
+            for (var i = 0; i < children.length; i++)
+              SizedBox(
+                  width: w, child: FadeSlideIn(order: i, child: children[i])),
+          ]);
+        },
+      );
+
+  Widget _chip(IconData icon, Color color, {double size = 40}) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          gradient:
+              LinearGradient(colors: [color, color.withOpacity(0.45)]),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withOpacity(0.28)),
+          boxShadow: [
+            BoxShadow(color: color.withOpacity(0.3), blurRadius: 10),
+          ],
+        ),
+        child: Icon(icon, color: Colors.white, size: size * 0.55),
+      );
+
+  Widget _stat(String label, String value, IconData icon, Color color) =>
+      _HoverCard(
+        tint: color,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _chip(icon, color, size: 34),
+          const SizedBox(height: 12),
+          FittedBox(
+              child: Text(value,
+                  style: Vx.mono.copyWith(
+                      fontSize: 32, fontWeight: FontWeight.w700))),
+          Text(label, style: _label),
+        ]),
+      );
+
+  Widget _feature(int page, IconData icon, String title, String text,
+          Color color) =>
+      _HoverCard(
+        tint: color,
+        minHeight: 180,
+        onTap: () => onNavigate(page),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            _chip(icon, color, size: 48),
+            Icon(Icons.arrow_forward_rounded, color: color),
+          ]),
+          const SizedBox(height: 16),
+          Text(title, style: _title),
+          const SizedBox(height: 4),
+          Text(text, style: _body),
+        ]),
+      );
+
+  Widget _session(String name, String time) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Row(children: [
+          const Icon(Icons.graphic_eq_rounded, color: Vx.violet, size: 20),
+          const SizedBox(width: 10),
+          Expanded(child: Text(name, style: _body)),
+          Text(time, style: _title.copyWith(fontSize: 16)),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final wide = width >= 800;
+
+    final intro = Column(
+      crossAxisAlignment:
+          wide ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('See Your Voice.\nShape Your Sound.',
+            textAlign: wide ? TextAlign.left : TextAlign.center,
+            style: Vx.h.copyWith(
+                fontSize: wide ? 52 : 36,
+                letterSpacing: -1,
+                height: 1.15,
+                fontWeight: FontWeight.w800)),
+        ),
+        const SizedBox(height: 20),
+        IntrinsicWidth(
+          child: GradientButton('Start Creating', onTap: () => onNavigate(1)),
+        ),
+      ],
+    );
+
+    final progress = _HoverCard(
+      tint: Vx.violet,
+      minHeight: 150,
+      child: Row(children: [
+        SizedBox.square(
+          dimension: 104,
+          child: Stack(fit: StackFit.expand, children: [
+            const CircularProgressIndicator(
+              value: 0.6,
+              strokeWidth: 11,
+              color: Vx.violet,
+              backgroundColor: Vx.bg,
+            ),
+            Center(
+                child: Text('60%',
+                    style: Vx.mono.copyWith(
+                        fontSize: 24, fontWeight: FontWeight.w800))),
+          ]),
+        ),
+        const SizedBox(width: 20),
+        const Expanded(
+            child: Text('Learning progress (sample)', style: _title)),
+      ]),
+    );
+
+    final sessions = _HoverCard(
+      tint: Vx.blue,
+      minHeight: 150,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Recent sessions (sample)', style: _title),
+        const SizedBox(height: 4),
+        _session('Voice painting', '5 min'),
+        _session('Pitch glide', '3 min'),
+      ]),
+    );
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1100),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (wide)
+              Row(children: [
+                Expanded(flex: 5, child: intro),
+                const SizedBox(width: 24),
+                const Expanded(flex: 6, child: Waveform()),
+              ])
+            else ...[
+              intro,
+              const SizedBox(height: _gap),
+              const Waveform(),
+            ],
+            const SizedBox(height: 28),
+            const Text('Your progress', style: _section),
+            const Text('Sample data, not your measurements', style: _label),
+            const SizedBox(height: 12),
+            _grid(width >= 600 ? 3 : 2, [
+              _stat('Pitch', '220 Hz', Icons.music_note_rounded, Vx.cyan),
+              _stat('Volume', '-18 dB', Icons.volume_up_rounded, Vx.blue),
+              _stat('Stability', '86%', Icons.show_chart_rounded, Vx.violet),
+              _stat('Sessions', '12', Icons.layers_rounded, Vx.blue),
+              _stat('Minutes', '94', Icons.timer_rounded, Vx.violet),
+              _stat('Streak', '4 days', Icons.local_fire_department_rounded, Vx.pink),
+            ]),
+            const SizedBox(height: _gap),
+            _grid(wide ? 2 : 1, [progress, sessions]),
+            const SizedBox(height: 28),
+            const Text('Explore Voxora', style: _section),
+            const SizedBox(height: 12),
+            _grid(wide ? 4 : (width < 420 ? 1 : 2), [
+              _feature(1, Icons.brush_rounded, 'Studio', 'Paint with your voice', Vx.blue),
+              _feature(2, Icons.school_rounded, 'Learn', 'Match target trails', Vx.violet),
+              _feature(3, Icons.sports_esports_rounded, 'Play', 'Breath Hold game', Vx.pink),
+              _feature(4, Icons.analytics_rounded, 'Analyze', 'Speech scores and tips', Vx.cyan),
+            ]),
+            const SizedBox(height: 24),
+            GradientButton('Analyze my speech', onTap: () => onNavigate(4)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Card that lifts on hover or keyboard focus.
+class _HoverCard extends StatefulWidget {
+  const _HoverCard(
+      {required this.tint,
+      required this.child,
+      this.onTap,
+      this.minHeight = 0});
+  final Color tint;
+  final Widget child;
+  final VoidCallback? onTap;
+  final double minHeight;
+  @override
+  State<_HoverCard> createState() => _HoverCardState();
+}
+
+class _HoverCardState extends State<_HoverCard> {
+  bool active = false;
+  void setActive(bool value) => setState(() => active = value);
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(20);
+    return MouseRegion(
+      onEnter: (_) => setActive(true),
+      onExit: (_) => setActive(false),
+      child: AnimatedContainer(
+        duration: motion(context, 180),
+        curve: Curves.easeOut,
+        transform: Matrix4.translationValues(0, active ? -4 : 0, 0),
+        constraints: BoxConstraints(minHeight: widget.minHeight),
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color.alphaBlend(widget.tint.withOpacity(0.2), Vx.surface),
+              Vx.surface,
+            ],
+          ),
+          border:
+              Border.all(color: widget.tint.withOpacity(active ? 0.8 : 0.3)),
+          boxShadow: [
+            BoxShadow(
+              color: widget.tint.withOpacity(active ? 0.28 : 0.1),
+              blurRadius: active ? 24 : 12,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: radius,
+            onTap: widget.onTap,
+            onFocusChange: setActive,
+            child: Padding(padding: const EdgeInsets.all(18), child: widget.child),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\learn_screen.dart =====
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'theme.dart';
+
+class LearnScreen extends StatefulWidget {
+  const LearnScreen({super.key});
+  @override
+  State<LearnScreen> createState() => _LearnScreenState();
+}
+
+class _LearnScreenState extends State<LearnScreen> {
+  static const activities = ['Steady note', 'Pitch glide', 'Wave pattern'];
+  int selected = 0;
+  double progress = 0;
+  Timer? timer;
+
+  void start() {
+    timer?.cancel();
+    setState(() => progress = 0);
+    timer = Timer.periodic(const Duration(milliseconds: 60), (t) {
+      setState(() => progress = math.min(1, progress + 0.01));
+      if (progress >= 1) t.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => VxPage(children: [
+        const PageHeader('Learn', 'Match the target trail. Demo voice only.'),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (var i = 0; i < activities.length; i++)
+            ChoiceChip(
+              label: Text(activities[i]),
+              selected: selected == i,
+              onSelected: (_) {
+                timer?.cancel();
+                setState(() {
+                  selected = i;
+                  progress = 0;
+                });
+              },
+            ),
+        ]),
+        GlassCard(
+          child: SizedBox(
+              height: 220, child: CustomPaint(painter: _Trails(selected, progress))),
+        ),
+        const Text('Cyan: target. Pink: demo voice.', style: Vx.label),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(
+              value: progress, minHeight: 12, color: Vx.violet),
+        ),
+        if (progress >= 1)
+          const Text('Sample feedback: close match. Try smoothing the peaks.'),
+        GradientButton('Start practice', onTap: start),
+      ]);
+}
+
+class _Trails extends CustomPainter {
+  _Trails(this.kind, this.progress);
+  final int kind;
+  final double progress;
+
+  double target(double x) => kind == 0
+      ? 0.5
+      : kind == 1
+          ? 0.85 - 0.7 * x
+          : 0.5 + 0.3 * math.sin(x * 4 * math.pi);
+
+  void trail(Canvas c, Size s, Color color, double end, double noise) {
+    final path = Path();
+    for (var i = 0; i <= (end * 100).round(); i++) {
+      final x = i / 100;
+      final y = target(x) + noise * math.sin(i * 0.4);
+      i == 0
+          ? path.moveTo(0, y * s.height)
+          : path.lineTo(x * s.width, y * s.height);
+    }
+    c.drawPath(
+        path,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4);
+  }
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    trail(canvas, s, Vx.cyan, 1, 0);
+    if (progress > 0) trail(canvas, s, Vx.pink, progress, 0.06);
+  }
+
+  @override
+  bool shouldRepaint(_Trails old) => old.kind != kind || old.progress != progress;
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\play_screen.dart =====
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'theme.dart';
+
+class PlayScreen extends StatefulWidget {
+  const PlayScreen({super.key});
+  @override
+  State<PlayScreen> createState() => _PlayScreenState();
+}
+
+class _PlayScreenState extends State<PlayScreen> {
+  static const bg = Color(0xFFFAF5F1);
+  static const cream = Color(0xFFF7E7D8);
+  static const pink = Color(0xFFF2A2BD);
+  static const ink = Color(0xFF3A2A30);
+  static const goal = 20.0; // seconds
+
+  final watch = Stopwatch();
+  Timer? timer;
+  bool done = false;
+
+  double get seconds => watch.elapsedMilliseconds / 1000;
+
+  void toggle() {
+    if (watch.isRunning) {
+      watch.stop();
+      timer?.cancel();
+      setState(() => done = true);
+    } else {
+      watch
+        ..reset()
+        ..start();
+      setState(() => done = false);
+      timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (seconds >= goal) {
+          toggle();
+        } else {
+          setState(() {});
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final score = (seconds * 10).round();
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment.topCenter,
+          radius: 1.2,
+          colors: [Colors.white, bg],
+        ),
+      ),
+      width: double.infinity,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(MediaQuery.of(context).size.width < 600 ? 16 : 20),
+        child: Center(
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 420),
+            padding: const EdgeInsets.all(28),
+            decoration: BoxDecoration(
+                color: cream, borderRadius: BorderRadius.circular(32)),
+            child: DefaultTextStyle(
+              style: const TextStyle(color: ink, fontSize: 16),
+              child: Column(children: [
+                const Text('Breath Hold',
+                    style: TextStyle(fontFamily: 'Sora', fontSize: 34, fontWeight: FontWeight.w800)),
+                const Text('Demo timer. Stop early if you feel dizzy.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 24),
+                SizedBox.square(
+                  dimension: 180,
+                  child: Stack(fit: StackFit.expand, children: [
+                    CircularProgressIndicator(
+                      value: math.min(1, seconds / goal),
+                      strokeWidth: 14,
+                      color: pink,
+                      backgroundColor: Colors.white,
+                    ),
+                    Center(
+                        child: Text('${seconds.toStringAsFixed(1)} s',
+                            style: const TextStyle(fontSize: 34))),
+                  ]),
+                ),
+                const SizedBox(height: 20),
+                Text('Score: $score'),
+                if (done) Text('Result: you held for ${seconds.toStringAsFixed(1)} s'),
+                const SizedBox(height: 16),
+                GradientButton(
+                  watch.isRunning ? 'Stop' : done ? 'Play again' : 'Start',
+                  icon: watch.isRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                  kind: ButtonKind.play,
+                  onTap: toggle,
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\studio_screen.dart =====
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'theme.dart';
+import 'voice_source.dart';
+
+enum Brush { wave, glow, pulse }
+
+class Dab {
+  Dab(this.pos, this.size, this.color, this.brush);
+  final Offset pos; // 0..1 of canvas
+  final double size;
+  final Color color;
+  final Brush brush;
+}
+
+class StudioScreen extends StatefulWidget {
+  const StudioScreen({super.key, this.onExport});
+  final Future<void> Function(Uint8List png)? onExport;
+  @override
+  State<StudioScreen> createState() => _StudioScreenState();
+}
+
+class _StudioScreenState extends State<StudioScreen> {
+  final VoiceSource source = MockVoiceSource();
+  final boundary = GlobalKey();
+  final dabs = <Dab>[];
+  Timer? timer;
+  Brush brush = Brush.wave;
+  Color color = Vx.cyan;
+  VoiceFrame frame = const VoiceFrame(0, 0, 0);
+  int tick = 0;
+
+  void toggle() {
+    if (timer != null) {
+      timer!.cancel();
+      setState(() => timer = null);
+      return;
+    }
+    setState(() {
+      timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        setState(() {
+          tick++;
+          frame = source.read(tick * 0.05);
+          final jitter = math.sin(tick * 2.0) * (1 - frame.stability) * 0.15;
+          dabs.add(Dab(Offset((tick % 200) / 200, 1 - frame.pitch + jitter),
+              3 + frame.volume * 14, color, brush));
+          if (dabs.length > 1500) dabs.removeAt(0);
+        });
+      });
+    });
+  }
+
+  Future<void> export() async {
+    final render = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final image = await render.toImage(pixelRatio: 2);
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null || !mounted) return;
+    if (widget.onExport != null) await widget.onExport!(data.buffer.asUint8List());
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(widget.onExport == null
+            ? 'PNG created, but file saving is not connected yet'
+            : 'PNG exported')));
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => VxPage(children: [
+        const PageHeader('Voice Painting Studio', 'Paint with your voice. Demo audio only.'),
+        Container(
+          clipBehavior: Clip.antiAlias,
+          decoration:
+              BoxDecoration(borderRadius: BorderRadius.circular(20)),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Vx.violet.withOpacity(0.3)),
+          ),
+          child: RepaintBoundary(
+            key: boundary,
+            child: Container(
+              height: MediaQuery.of(context).size.width < 600 ? 300 : 380,
+              color: Vx.surface,
+              child: ClipRect(child: CustomPaint(painter: _Art(dabs))),
+            ),
+          ),
+        ),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final b in Brush.values)
+            ChoiceChip(
+              label: Text('${b.name} brush'),
+              selected: brush == b,
+              onSelected: (_) => setState(() => brush = b),
+            ),
+          for (final c in const [Vx.cyan, Vx.blue, Vx.violet, Vx.pink])
+            InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => setState(() => color = c),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: CircleAvatar(
+                  backgroundColor: c,
+                  child: color == c
+                      ? const Icon(Icons.check_rounded, color: Vx.bg)
+                      : null,
+                ),
+              ),
+            ),
+        ]),
+        EvenGrid(minWidth: 96, children: [
+          Metric('Pitch', '${(frame.pitch * 100).round()}%'),
+          Metric('Volume', '${(frame.volume * 100).round()}%'),
+          Metric('Steadiness', '${(frame.stability * 100).round()}%'),
+        ]),
+        GradientButton(timer == null ? 'Start demo' : 'Stop',
+            icon: timer == null ? Icons.mic_rounded : Icons.stop_rounded, onTap: toggle),
+        Wrap(alignment: WrapAlignment.center, spacing: 12, children: [
+          GradientButton('Clear',
+              icon: Icons.delete_outline_rounded,
+              kind: ButtonKind.secondary,
+              onTap: () => setState(dabs.clear)),
+          GradientButton('Export PNG',
+              icon: Icons.download_rounded,
+              kind: ButtonKind.secondary,
+              onTap: export),
+        ]),
+      ]);
+}
+
+class _Art extends CustomPainter {
+  _Art(this.dabs);
+  final List<Dab> dabs;
+  @override
+  void paint(Canvas canvas, Size s) {
+    Offset at(Dab d) => Offset(d.pos.dx * s.width, d.pos.dy * s.height);
+    for (var i = 0; i < dabs.length; i++) {
+      final d = dabs[i];
+      final p = Paint()..color = d.color;
+      if (d.brush == Brush.wave) {
+        if (i > 0 && dabs[i - 1].pos.dx < d.pos.dx) {
+          canvas.drawLine(at(dabs[i - 1]), at(d),
+              p..strokeWidth = d.size / 2..strokeCap = StrokeCap.round);
+        }
+      } else if (d.brush == Brush.glow) {
+        p.maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+        canvas.drawCircle(at(d), d.size, p..color = d.color.withOpacity(0.5));
+      } else if (i % 4 == 0) {
+        canvas.drawCircle(at(d), d.size * 1.5,
+            p..style = PaintingStyle.stroke..strokeWidth = 2);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Art old) => true;
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\theme.dart =====
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+
+class Vx {
+  static const bg = Color(0xFF060B1A);
+  static const surface = Color(0xFF0B1226);
+  static const blue = Color(0xFF2E6BFF);
+  static const violet = Color(0xFF8B5CF6);
+  static const cyan = Color(0xFF22D3EE);
+  static const pink = Color(0xFFE879F9);
+  static const main = LinearGradient(colors: [blue, violet]);
+  static const h = TextStyle(
+      fontFamily: 'Sora',
+      fontSize: 34,
+      height: 1.2,
+      letterSpacing: -0.6,
+      fontWeight: FontWeight.w800,
+      color: Colors.white);
+  static const label =
+      TextStyle(fontSize: 14, letterSpacing: 0.3, fontWeight: FontWeight.w600);
+  static const mono = TextStyle(fontFamily: 'JetBrains Mono', fontSize: 22, color: cyan);
+}
+
+/// Navy base with soft corner glows, painted behind every page.
+class AmbientBackground extends StatelessWidget {
+  const AmbientBackground({super.key, required this.child});
+  final Widget child;
+
+  Widget _glow(Alignment at, Color color, double opacity, Widget child) =>
+      DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: at,
+            radius: 1.1,
+            colors: [color.withOpacity(opacity), color.withOpacity(0)],
+          ),
+        ),
+        child: child,
+      );
+
+  @override
+  Widget build(BuildContext context) => SizedBox.expand(
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Vx.surface, Vx.bg],
+            ),
+          ),
+          child: _glow(
+            Alignment.topLeft,
+            Vx.blue,
+            0.24,
+            _glow(
+              Alignment.centerRight,
+              Vx.violet,
+              0.18,
+              _glow(Alignment.bottomLeft, Vx.cyan, 0.12, child),
+            ),
+          ),
+        ),
+      );
+}
+
+Duration motion(BuildContext context, int ms) => Duration(
+    milliseconds: MediaQuery.of(context).disableAnimations ? 0 : ms);
+
+/// One-time fade and rise. A higher [order] starts slightly later.
+class FadeSlideIn extends StatelessWidget {
+  const FadeSlideIn({super.key, required this.order, required this.child});
+  final int order;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final total = 320 + order * 60;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: motion(context, total),
+      curve: Interval(order * 60 / total, 1, curve: Curves.easeOutCubic),
+      child: child,
+      builder: (_, v, child) => Opacity(
+        opacity: v,
+        child: Transform.translate(offset: Offset(0, 14 * (1 - v)), child: child),
+      ),
+    );
+  }
+}
+
+/// Fades a page in each time it becomes active, without losing its state.
+class PageIn extends StatefulWidget {
+  const PageIn({super.key, required this.active, required this.child});
+  final bool active;
+  final Widget child;
+  @override
+  State<PageIn> createState() => _PageInState();
+}
+
+class _PageInState extends State<PageIn> with SingleTickerProviderStateMixin {
+  late final AnimationController c =
+      AnimationController(vsync: this, value: 1);
+
+  @override
+  void didUpdateWidget(PageIn old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) {
+      c.duration = motion(context, 240);
+      c.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final curve = CurvedAnimation(parent: c, curve: Curves.easeOut);
+    return FadeTransition(
+      opacity: curve,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, 0.015), end: Offset.zero)
+            .animate(curve),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Equal columns that fill the row; fewer columns as space shrinks.
+class EvenGrid extends StatelessWidget {
+  const EvenGrid({super.key, required this.minWidth, required this.children});
+  final double minWidth;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (_, box) {
+        const gap = 12.0;
+        final n = ((box.maxWidth + gap) / (minWidth + gap))
+            .floor()
+            .clamp(1, children.length);
+        final w = (box.maxWidth - gap * (n - 1)) / n;
+        return Wrap(spacing: gap, runSpacing: gap, children: [
+          for (final c in children) SizedBox(width: w, child: c),
+        ]);
+      });
+}
+
+/// Same title and description treatment on every tool page.
+class PageHeader extends StatelessWidget {
+  const PageHeader(this.title, this.subtitle, {super.key, this.centered = false});
+  final String title, subtitle;
+  final bool centered;
+  @override
+  Widget build(BuildContext context) {
+    final align = centered ? TextAlign.center : TextAlign.left;
+    final phone = MediaQuery.of(context).size.width < 600;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(title,
+          textAlign: align,
+          style: Vx.h.copyWith(fontSize: phone ? 28 : 34)),
+      const SizedBox(height: 6),
+      Text(subtitle, textAlign: align),
+    ]);
+  }
+}
+
+/// Scrollable, centred page body shared by all screens.
+class VxPage extends StatelessWidget {
+  const VxPage({super.key, required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        padding: EdgeInsets.all(MediaQuery.of(context).size.width < 600 ? 16 : 20),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final c in children)
+                Padding(padding: const EdgeInsets.only(bottom: 16), child: c),
+            ]),
+          ),
+        ),
+      );
+}
+
+class GlassCard extends StatelessWidget {
+  const GlassCard({super.key, required this.child, this.width});
+  final Widget child;
+  final double? width;
+  @override
+  Widget build(BuildContext context) => Container(
+        width: width,
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color.alphaBlend(Vx.violet.withOpacity(0.2), Vx.surface),
+              Vx.surface,
+            ],
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Vx.violet.withOpacity(0.3)),
+          boxShadow: [
+            BoxShadow(
+                color: Vx.violet.withOpacity(0.1),
+                blurRadius: 12,
+                offset: const Offset(0, 8)),
+          ],
+        ),
+        child: child,
+      );
+}
+
+class Metric extends StatelessWidget {
+  const Metric(this.label, this.value, {super.key});
+  final String label, value;
+  @override
+  Widget build(BuildContext context) => GlassCard(
+        width: 160,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: Vx.label),
+          const SizedBox(height: 6),
+          FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value,
+                  style: Vx.mono
+                      .copyWith(fontSize: 28, fontWeight: FontWeight.w700))),
+        ]),
+      );
+}
+
+enum ButtonKind { primary, secondary, play }
+
+class GradientButton extends StatefulWidget {
+  const GradientButton(this.label,
+      {super.key,
+      required this.onTap,
+      this.icon = Icons.mic_rounded,
+      this.kind = ButtonKind.primary});
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final ButtonKind kind;
+  @override
+  State<GradientButton> createState() => _GradientButtonState();
+}
+
+class _GradientButtonState extends State<GradientButton> {
+  bool hover = false, pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final secondary = widget.kind == ButtonKind.secondary;
+    final play = widget.kind == ButtonKind.play;
+    final ink = play ? const Color(0xFF3A2A30) : Colors.white;
+    final accent = play ? const Color(0xFFE88FAF) : Vx.blue;
+    final radius = BorderRadius.circular(32);
+
+    return Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: AnimatedScale(
+        duration: motion(context, 120),
+        scale: pressed ? 0.96 : (hover ? 1.04 : 1),
+        child: AnimatedContainer(
+          duration: motion(context, 180),
+          constraints: BoxConstraints(
+              minWidth: secondary ? 160 : 220, minHeight: secondary ? 52 : 58),
+          decoration: BoxDecoration(
+            color: secondary ? Vx.surface : (play ? const Color(0xFFF2A2BD) : null),
+            gradient: secondary || play ? null : Vx.main,
+            borderRadius: radius,
+            border: Border.all(
+              width: play ? 3 : 1.5,
+              color: play
+                  ? accent
+                  : secondary
+                      ? Vx.violet.withOpacity(hover ? 1 : 0.6)
+                      : Colors.white.withOpacity(hover ? 0.5 : 0.2),
+            ),
+            boxShadow: secondary || pressed
+                ? null
+                : [
+                    BoxShadow(
+                      color: accent.withOpacity(hover ? 0.45 : 0.28),
+                      blurRadius: hover ? 18 : 12,
+                      offset: Offset(0, hover ? 8 : 5),
+                    ),
+                  ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: radius,
+              onTap: widget.onTap,
+              onHover: (v) => setState(() => hover = v),
+              onFocusChange: (v) => setState(() => hover = v),
+              onHighlightChanged: (v) => setState(() => pressed = v),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 30, vertical: 14),
+                child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(widget.icon, color: ink, size: 22),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(widget.label,
+                            style: TextStyle(
+                                color: ink,
+                                fontSize: secondary ? 16 : 18,
+                                fontWeight: FontWeight.w700)),
+                      ),
+                    ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class Waveform extends StatefulWidget {
+  const Waveform({super.key, this.active = true});
+  final bool active;
+  @override
+  State<Waveform> createState() => _WaveformState();
+}
+
+class _WaveformState extends State<Waveform> with SingleTickerProviderStateMixin {
+  late final AnimationController c =
+      AnimationController(vsync: this, duration: const Duration(seconds: 2));
+
+  // Loops only while active and when reduced motion is off.
+  void sync() {
+    if (widget.active && !MediaQuery.of(context).disableAnimations) {
+      if (!c.isAnimating) c.repeat();
+    } else {
+      c.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(Waveform old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 90,
+        child: AnimatedBuilder(
+          animation: c,
+          builder: (_, __) =>
+              CustomPaint(painter: _Waves(c.value, widget.active ? 1.0 : 0.12)),
+        ),
+      );
+}
+
+class _Waves extends CustomPainter {
+  _Waves(this.t, this.level);
+  final double t, level;
+  @override
+  void paint(Canvas canvas, Size s) {
+    const colors = [Vx.cyan, Vx.blue, Vx.violet, Vx.pink];
+    for (var k = 0; k < colors.length; k++) {
+      final path = Path()..moveTo(0, s.height / 2);
+      for (double x = 0; x <= s.width; x += 4) {
+        final u = x / s.width;
+        final y = s.height / 2 +
+            math.sin(u * math.pi) *
+                math.sin(u * (7 + k * 2.5) + t * 2 * math.pi + k) *
+                s.height *
+                (0.38 - k * 0.05) *
+                level;
+        path.lineTo(x, y);
+      }
+      final line = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7
+        ..color = colors[k].withOpacity(0.25)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+      canvas.drawPath(path, line);
+      canvas.drawPath(
+          path,
+          line
+            ..strokeWidth = 2.2
+            ..color = colors[k].withOpacity(0.9)
+            ..maskFilter = null);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Waves old) => old.t != t || old.level != level;
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\voice_source.dart =====
+import 'dart:math' as math;
+
+/// All values are 0..1.
+class VoiceFrame {
+  const VoiceFrame(this.pitch, this.volume, this.stability);
+  final double pitch, volume, stability;
+}
+
+/// Integration point: your ML teammate implements this with real audio.
+abstract class VoiceSource {
+  VoiceFrame read(double seconds);
+}
+
+/// DEMO DATA ONLY. No microphone is used.
+class MockVoiceSource implements VoiceSource {
+  @override
+  VoiceFrame read(double t) => VoiceFrame(
+        0.5 + 0.3 * math.sin(t * 1.7),
+        0.55 + 0.35 * math.sin(t * 2.9),
+        0.8 + 0.15 * math.sin(t * 0.8),
+      );
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_flutter\lib\voxora\voxora_shell.dart =====
+import 'package:flutter/material.dart';
+import 'theme.dart';
+import 'home_screen.dart';
+import 'studio_screen.dart';
+import 'learn_screen.dart';
+import 'play_screen.dart';
+import 'analyzer_screen.dart';
+
+class VoxoraShell extends StatefulWidget {
+  const VoxoraShell({super.key});
+  @override
+  State<VoxoraShell> createState() => _VoxoraShellState();
+}
+
+class _VoxoraShellState extends State<VoxoraShell> {
+  int index = 0;
+  void go(int i) => setState(() => index = i);
+
+  @override
+  Widget build(BuildContext context) {
+    final screens = <Widget>[
+      HomeScreen(onNavigate: go),
+      const StudioScreen(),
+      const LearnScreen(),
+      const PlayScreen(),
+      const AnalyzerScreen(),
+    ];
+    return Theme(
+      data: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: Vx.bg,
+        textTheme: ThemeData.dark().textTheme.copyWith(
+            bodyMedium: const TextStyle(
+                fontSize: 16, height: 1.45, color: Colors.white)),
+        chipTheme: ThemeData.dark().chipTheme.copyWith(
+              backgroundColor: Vx.surface,
+              selectedColor: Vx.violet,
+              shape: const StadiumBorder(),
+              side: BorderSide(color: Vx.violet.withOpacity(0.5)),
+              labelStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+      ),
+      child: Scaffold(
+        body: AmbientBackground(
+          child: SafeArea(
+            child: Column(children: [
+            _Header(index: index, onSelect: go),
+            Expanded(
+              child: IndexedStack(index: index, children: [
+                for (var i = 0; i < screens.length; i++)
+                  TickerMode(
+                      enabled: i == index,
+                      child: PageIn(active: i == index, child: screens[i])),
+              ]),
+            ),
+          ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  const _Header({required this.index, required this.onSelect});
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  static const items = [
+    ('Home', Icons.home_rounded),
+    ('Studio', Icons.graphic_eq),
+    ('Learn', Icons.school_rounded),
+    ('Play', Icons.sports_esports),
+    ('Analyze', Icons.analytics_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final wide = width >= 1060;
+    final phone = width < 600;
+
+    const brand = Row(mainAxisSize: MainAxisSize.min, children: [
+      DecoratedBox(
+        decoration: BoxDecoration(gradient: Vx.main, shape: BoxShape.circle),
+        child: Padding(
+          padding: EdgeInsets.all(10),
+          child: Icon(Icons.graphic_eq, color: Colors.white, size: 28),
+        ),
+      ),
+      SizedBox(width: 12),
+      Text('Voxora',
+          style: TextStyle(
+              fontFamily: 'Sora',
+              fontSize: 28,
+              fontWeight: FontWeight.w800,
+              color: Colors.white)),
+    ]);
+
+    const avatar = CircleAvatar(
+      radius: 23,
+      backgroundColor: Vx.violet,
+      child: CircleAvatar(
+        radius: 21,
+        backgroundColor: Vx.surface,
+        child: Text('V',
+            style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                color: Colors.white)),
+      ),
+    );
+
+    // Phones: five equal touch targets in one row, icon above label.
+    final phoneNav = Row(children: [
+      for (var i = 0; i < items.length; i++)
+        Expanded(
+          child: AnimatedContainer(
+            duration: motion(context, 200),
+            decoration: BoxDecoration(
+              gradient: i == index ? Vx.main : null,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () => onSelect(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(items[i].$2, size: 22, color: Colors.white),
+                  const SizedBox(height: 2),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(items[i].$1,
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white)),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+    ]);
+
+    final nav = Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (var i = 0; i < items.length; i++)
+          _HoverScale(
+            child: AnimatedContainer(
+            duration: motion(context, 200),
+            decoration: BoxDecoration(
+              gradient: i == index ? Vx.main : null,
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: i == index
+                  ? [BoxShadow(color: Vx.blue.withOpacity(0.45), blurRadius: 18)]
+                  : null,
+            ),
+            child: TextButton.icon(
+              onPressed: () => onSelect(i),
+              icon: Icon(items[i].$2, size: 21, color: Colors.white),
+              label: Text(items[i].$1),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                textStyle:
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          ),
+      ],
+    );
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 1100),
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: Vx.surface,
+        borderRadius: BorderRadius.circular(40),
+        border: Border.all(color: Vx.violet.withOpacity(0.45)),
+        boxShadow: [
+          BoxShadow(color: Vx.blue.withOpacity(0.18), blurRadius: 24),
+        ],
+      ),
+      child: wide
+          ? Row(children: [
+              brand,
+              const SizedBox(width: 16),
+              Expanded(child: nav),
+              const SizedBox(width: 16),
+              avatar,
+            ])
+          : Column(mainAxisSize: MainAxisSize.min, children: [
+              const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [brand, avatar]),
+              const SizedBox(height: 8),
+              phone ? phoneNav : nav,
+            ]),
+    );
+  }
+}
+
+class _HoverScale extends StatefulWidget {
+  const _HoverScale({required this.child});
+  final Widget child;
+  @override
+  State<_HoverScale> createState() => _HoverScaleState();
+}
+
+class _HoverScaleState extends State<_HoverScale> {
+  bool hover = false;
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+        onEnter: (_) => setState(() => hover = true),
+        onExit: (_) => setState(() => hover = false),
+        child: AnimatedScale(
+          scale: hover ? 1.05 : 1,
+          duration: motion(context, 140),
+          child: widget.child,
+        ),
+      );
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\server.dart =====
+import 'dart:io';
+
+import 'package:serverpod_auth_idp_server/core.dart';
+import 'package:serverpod_auth_idp_server/providers/anonymous.dart';
+import 'package:serverpod_auth_idp_server/providers/email.dart';
+import 'package:serverpod_cloud_storage/serverpod_cloud_storage.dart';
+
+import 'src/cache_busting.dart';
+import 'src/generated/serverpod.dart';
+import 'src/web/routes/app_config_route.dart';
+
+/// The starting point of the Serverpod server.
+void run(List<String> args) async {
+  // Initialize Serverpod. The generated Serverpod class is already connected
+  // with your project's generated code.
+  final pod = Serverpod(args);
+
+  // Initialize authentication services for the server.
+  // Token managers will be used to validate and issue authentication keys,
+  // and the identity providers will be the authentication options available for users.
+  pod.initializeAuthServices(
+    tokenManagerBuilders: [
+      // Use JWT for authentication keys towards the server.
+      JwtConfigFromPasswords(),
+    ],
+    identityProviderBuilders: [
+      // Guest accounts, no login screen needed.
+      const AnonymousIdpConfig(),
+      // Configure the email identity provider for email/password authentication.
+      // The default setup works with Serverpod Cloud without configuration. In
+      // development the verification codes are logged to the console, and in
+      // staging and production they are sent through the Serverpod Cloud email
+      // service. If you want to use a custom provider for sending emails, use
+      // `EmailIdpConfigFromPasswords`.
+      ServerpodCloudEmailIdpConfig(appDisplayName: 'voxora'),
+    ],
+  );
+
+  // Serve all files in the web/static relative directory under /web.
+  // These are used by the default web page.
+  pod.webServer.addRoute(
+    StaticRoute.withCacheBusting(cacheBustingConfig),
+    cacheBustingConfig.mountPrefix,
+  );
+
+  // Setup the app config route.
+  // We build this configuration based on the servers api url and serve it to
+  // the flutter app.
+  pod.webServer.addRoute(
+    AppConfigRoute(apiConfig: pod.config.apiServer),
+    '/assets/assets/config.json',
+  );
+
+  // Checks if the flutter web app has been built and serves it if it has.
+  final appDir = Directory(Uri(path: 'web/app').toFilePath());
+  if (appDir.existsSync()) {
+    // Serve the flutter web app under /.
+    pod.webServer.addRoute(
+      FlutterRoute(
+        appDir,
+        // If building the Flutter app with WASM, set the below parameter to
+        // true and add the --wasm flag to the flutter build command.
+        enableWasmHeaders: false,
+      ),
+      '/',
+    );
+  } else {
+    // If the flutter web app has not been built, serve the build app page.
+    final defaultRoute = StaticRoute.file(
+      File(Uri(path: 'web/pages/build_flutter_app.html').toFilePath()),
+    );
+
+    pod.webServer.addMiddleware(
+      FallbackMiddleware(
+        fallback: defaultRoute,
+        on: (response) => response.statusCode == 404,
+      ).call,
+      '/',
+    );
+
+    pod.webServer.addRoute(defaultRoute, '/**');
+  }
+
+  // Configure cloud storage.
+  // This setup works with Serverpod Cloud without extra configuration.
+  // If you want to use a custom provider for cloud storage, replace these
+  // with your preferred provider.
+  pod.addCloudStorage(
+    await ServerpodCloudProvider.private(
+      fallback: () => DatabaseCloudStorage('private'),
+    ),
+  );
+  pod.addCloudStorage(
+    await ServerpodCloudProvider.public(
+      fallback: () => DatabaseCloudStorage('public'),
+    ),
+  );
+
+  // Start the server.
+  await pod.start();
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\cache_busting.dart =====
+import 'dart:io';
+
+import 'package:serverpod/serverpod.dart';
+
+/// Cache busting configuration.
+/// Used in WidgetRoutes to cache-bust asset paths.
+final cacheBustingConfig = CacheBustingConfig(
+  mountPrefix: '/web',
+  fileSystemRoot: Directory(Uri(path: 'web/static').toFilePath()),
+);
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\auth\anonymous_idp_endpoint.dart =====
+import 'package:serverpod_auth_idp_server/providers/anonymous.dart';
+
+/// Guest sign-in, so the app can save data without a login screen.
+class AnonymousIdpEndpoint extends AnonymousIdpBaseEndpoint {}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\auth\email_idp_endpoint.dart =====
+import 'package:serverpod_auth_idp_server/providers/email.dart';
+
+/// By extending [EmailOtpIdpBaseEndpoint], the email identity provider
+/// endpoints, including the passwordless sign-in with one-time passwords, are
+/// made available on the server and enable the corresponding sign-in widget on
+/// the client.
+///
+/// Extend [EmailIdpBaseEndpoint] instead for the password based sign-in only.
+class EmailIdpEndpoint extends EmailOtpIdpBaseEndpoint {}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\auth\jwt_refresh_endpoint.dart =====
+import 'package:serverpod_auth_idp_server/core.dart';
+
+/// By extending [RefreshJwtTokensEndpoint], the JWT token refresh endpoint
+/// is made available on the server and enables automatic token refresh on the client.
+class JwtRefreshEndpoint extends RefreshJwtTokensEndpoint {}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\game\game_endpoint.dart =====
+import 'package:serverpod/serverpod.dart';
+import 'package:serverpod_auth_idp_server/core.dart';
+
+import '../generated/protocol.dart';
+
+class GameEndpoint extends Endpoint {
+  /// A round is 30 s; the last audio window can end slightly past it.
+  static const maxSeconds = 30.1;
+
+  @override
+  bool get requireLogin => true;
+
+  Future<GameScore> saveScore(
+    Session session,
+    GameMode mode,
+    double score,
+    double playedSeconds,
+  ) async {
+    if (!score.isFinite ||
+        !playedSeconds.isFinite ||
+        playedSeconds < 0 ||
+        playedSeconds > maxSeconds ||
+        score < 0 ||
+        score > playedSeconds + 0.001) {
+      throw VoxoraException(message: 'Invalid game score.');
+    }
+    return GameScore.db.insertRow(
+      session,
+      GameScore(
+        authUserId: session.authenticated!.authUserId,
+        mode: mode,
+        score: score,
+        playedSeconds: playedSeconds,
+      ),
+    );
+  }
+
+  /// Newest first.
+  Future<List<GameScore>> getHistory(
+    Session session, {
+    GameMode? mode,
+    int limit = 20,
+  }) async {
+    if (limit < 1 || limit > 100) {
+      throw VoxoraException(message: 'Limit must be from 1 to 100.');
+    }
+    final userId = session.authenticated!.authUserId;
+    return GameScore.db.find(
+      session,
+      where: (t) {
+        final mine = t.authUserId.equals(userId);
+        return mode == null ? mine : mine & t.mode.equals(mode);
+      },
+      orderBy: (t) => t.createdAt.desc(),
+      limit: limit,
+    );
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\greetings\greeting_endpoint.dart =====
+import '../generated/protocol.dart';
+import 'package:serverpod/serverpod.dart';
+
+// This is an example endpoint of your server. It's best practice to use the
+// `Endpoint` ending of the class name, but it will be removed when accessing
+// the endpoint from the client. I.e., this endpoint can be accessed through
+// `client.greeting` on the client side.
+
+// After adding or modifying an endpoint, you will need to run
+// `serverpod generate` to update the server and client code.
+
+/// This is an example endpoint that returns a greeting message through
+/// its [hello] method.
+class GreetingEndpoint extends Endpoint {
+  // This method is called when the client calls the `hello` method on the
+  // `greeting` endpoint.
+  //
+  // The `Session` parameter contains the context of the client request.
+  // It provides access to the database and other server-side resources like
+  // secrets from your password file, the cache, storage, and server-event
+  // messaging.
+  //
+  // You can use any serializable type as a parameter or return type, read more
+  // in the [docs](https://docs.serverpod.dev/concepts/working-with-endpoints).
+
+  /// Returns a personalized greeting message: "Hello {name}".
+  Future<Greeting> hello(Session session, String name) async {
+    return Greeting(
+      message: 'Hello $name',
+      author: 'Serverpod',
+      timestamp: DateTime.now(),
+    );
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\learn\learn_endpoint.dart =====
+import 'package:serverpod/serverpod.dart';
+import 'package:serverpod_auth_idp_server/core.dart';
+
+import '../generated/protocol.dart';
+
+class LearnEndpoint extends Endpoint {
+  /// Seconds needed to complete each lesson. Keep in step with the app.
+  static const goals = {
+    LessonKey.matchPitch: 5.0,
+    LessonKey.steadyTone: 5.0,
+    LessonKey.breathControl: 8.0,
+  };
+
+  @override
+  bool get requireLogin => true;
+
+  Future<PracticeAttempt> saveAttempt(
+    Session session,
+    LessonKey lessonKey,
+    double durationSeconds,
+  ) async {
+    final goal = goals[lessonKey]!;
+    // The app counts in 0.064 s steps, so it can end slightly past the goal.
+    if (!durationSeconds.isFinite ||
+        durationSeconds < 0 ||
+        durationSeconds > goal + 0.1) {
+      throw VoxoraException(message: 'Invalid practice duration.');
+    }
+    return PracticeAttempt.db.insertRow(
+      session,
+      PracticeAttempt(
+        authUserId: session.authenticated!.authUserId,
+        lessonKey: lessonKey,
+        durationSeconds: durationSeconds,
+        completed: durationSeconds >= goal,
+      ),
+    );
+  }
+
+  Future<LearnProgress> getProgress(Session session) async {
+    final userId = session.authenticated!.authUserId;
+    final done = <LessonKey>[];
+    for (final key in LessonKey.values) {
+      final count = await PracticeAttempt.db.count(
+        session,
+        where: (t) =>
+            t.authUserId.equals(userId) &
+            t.lessonKey.equals(key) &
+            t.completed.equals(true),
+      );
+      if (count > 0) done.add(key);
+    }
+    return LearnProgress(
+      completedLessons: done,
+      totalLessons: LessonKey.values.length,
+    );
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\studio\studio_endpoint.dart =====
+import 'package:serverpod/serverpod.dart';
+import 'package:serverpod_auth_idp_server/core.dart';
+
+import '../generated/protocol.dart';
+
+class StudioEndpoint extends Endpoint {
+  @override
+  bool get requireLogin => true;
+
+  /// Null until the user has saved a preference.
+  Future<StudioPreference?> getPreference(Session session) {
+    final userId = session.authenticated!.authUserId;
+    return StudioPreference.db.findFirstRow(
+      session,
+      where: (t) => t.authUserId.equals(userId),
+    );
+  }
+
+  /// [colorValue] is a 32-bit ARGB colour, as in Flutter's Color.
+  Future<StudioPreference> savePreference(
+    Session session,
+    BrushType brush,
+    int colorValue,
+    double brushSize,
+  ) async {
+    if (colorValue < 0 || colorValue > 0xFFFFFFFF) {
+      throw VoxoraException(message: 'Invalid colour.');
+    }
+    if (!brushSize.isFinite || brushSize < 3 || brushSize > 16) {
+      throw VoxoraException(message: 'Brush size must be from 3 to 16.');
+    }
+    final saved = await StudioPreference.db.upsertRow(
+      session,
+      StudioPreference(
+        authUserId: session.authenticated!.authUserId,
+        brush: brush,
+        colorValue: colorValue,
+        brushSize: brushSize,
+      ),
+      conflictColumns: (t) => [t.authUserId],
+    );
+    return saved!;
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\web\routes\app_config_route.dart =====
+import 'package:serverpod/serverpod.dart';
+
+class AppConfigWidget extends JsonWidget {
+  final String apiUrl;
+
+  AppConfigWidget({
+    required this.apiUrl,
+  }) : super(object: {'apiUrl': apiUrl});
+}
+
+class AppConfigRoute extends WidgetRoute {
+  AppConfigWidget widget;
+
+  AppConfigRoute({
+    required final ServerConfig apiConfig,
+  }) : widget = AppConfigWidget(apiUrl: apiConfig.apiUrl.toString());
+
+  @override
+  Future<WebWidget> build(Session session, Request request) async {
+    return widget;
+  }
+}
+
+extension on ServerConfig {
+  Uri get apiUrl => Uri(
+    scheme: publicScheme,
+    host: publicHost,
+    port: publicPort,
+  );
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\web\routes\root.dart =====
+import 'package:voxora_server/src/cache_busting.dart';
+import 'package:voxora_server/src/web/widgets/built_with_serverpod_page.dart';
+import 'package:serverpod/serverpod.dart';
+
+class RootRoute extends WidgetRoute {
+  RootRoute() : super(cacheBustingConfig: cacheBustingConfig);
+
+  @override
+  Future<TemplateWidget> build(Session session, Request request) async {
+    return BuiltWithServerpodPageWidget();
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora\voxora_server\lib\src\web\widgets\built_with_serverpod_page.dart =====
+import 'package:serverpod/serverpod.dart';
+
+/// A widget that displays the Serverpod version and the current run mode.
+/// It uses the built_with_serverpod.html template to render the page.
+/// The [name] of the template should correspond to a template file in your
+/// server's web/templates directory.
+class BuiltWithServerpodPageWidget extends TemplateWidget {
+  BuiltWithServerpodPageWidget() : super(name: 'built_with_serverpod') {
+    values = {'served': DateTime.now(), 'runmode': Serverpod.instance.runMode};
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora_engine\lib\dtw.dart =====
+
+/// Dynamic Time Warping for comparing two normalized pitch trails.
+/// Inputs should contain values between 0 and 1.
+
+library;
+double dtwDistance(List<double> a, List<double> b) {
+  if (a.isEmpty || b.isEmpty) return 1.0;
+
+  final rows = a.length + 1;
+  final cols = b.length + 1;
+
+  final dp = List.generate(
+    rows,
+    (_) => List<double>.filled(cols, double.infinity),
+  );
+
+  final steps = List.generate(
+    rows,
+    (_) => List<int>.filled(cols, 0),
+  );
+
+  dp[0][0] = 0;
+
+  for (var i = 1; i < rows; i++) {
+    for (var j = 1; j < cols; j++) {
+      final cost = (a[i - 1] - b[j - 1]).abs();
+
+      var best = dp[i - 1][j - 1];
+      var count = steps[i - 1][j - 1];
+
+      if (dp[i - 1][j] < best) {
+        best = dp[i - 1][j];
+        count = steps[i - 1][j];
+      }
+
+      if (dp[i][j - 1] < best) {
+        best = dp[i][j - 1];
+        count = steps[i][j - 1];
+      }
+
+      dp[i][j] = cost + best;
+      steps[i][j] = count + 1;
+    }
+  }
+
+  return (dp[a.length][b.length] /
+          steps[a.length][b.length])
+      .clamp(0.0, 1.0);
+}
+
+/// Returns a similarity score from 0 to 100.
+double dtwMatchScore(List<double> target, List<double> user) {
+  return ((1 - dtwDistance(target, user)) * 100)
+      .clamp(0.0, 100.0);
+}
+
+===== D:\Project\VoiceTrail\voxora_engine\lib\pitch_tracker.dart =====
+import 'dart:math' as math;
+
+import 'voxora_engine.dart';
+
+/// Result of looking at one short piece of audio.
+class PitchReading {
+  const PitchReading({
+    required this.hz,
+    required this.volume,
+    required this.confidence,
+  });
+
+  /// Pitch in Hz, or null when silent or unclear.
+  final double? hz;
+
+  /// Raw loudness (RMS) between 0 and 1.
+  final double volume;
+
+  /// How clear the pitch is, between 0 and 1.
+  final double confidence;
+}
+
+/// Converts raw PCM16 little-endian bytes into samples between -1 and 1.
+List<double> pcm16BytesToSamples(List<int> bytes) {
+  final count = bytes.length ~/ 2;
+  final out = List<double>.filled(count, 0.0);
+  for (var i = 0; i < count; i++) {
+    var v = (bytes[2 * i] & 0xFF) | ((bytes[2 * i + 1] & 0xFF) << 8);
+    if (v >= 32768) v -= 65536;
+    out[i] = v / 32768.0;
+  }
+  return out;
+}
+
+/// Finds the pitch of a short audio window using autocorrelation.
+/// Needs at least 2 * (sampleRate / minHz) samples (400 at 16 kHz).
+PitchReading detectPitch(
+  List<double> samples, {
+  int sampleRate = 16000,
+  double minHz = 80,
+  double maxHz = 400,
+  double silenceRms = 0.01,
+  double minConfidence = 0.5,
+}) {
+  final n = samples.length;
+
+  var sumSquares = 0.0;
+  for (final s in samples) {
+    sumSquares += s * s;
+  }
+  final rms = n == 0 ? 0.0 : math.sqrt(sumSquares / n);
+
+  final minLag = (sampleRate / maxHz).floor();
+  final maxLag = (sampleRate / minHz).ceil();
+
+  if (rms < silenceRms || n < maxLag * 2) {
+    return PitchReading(hz: null, volume: rms, confidence: 0);
+  }
+
+  // How well the wave matches a copy of itself shifted by `lag` samples.
+  final corr = List<double>.filled(maxLag + 2, 0.0);
+  for (var lag = minLag - 1; lag <= maxLag + 1; lag++) {
+    var dot = 0.0;
+    var e1 = 0.0;
+    var e2 = 0.0;
+    for (var i = 0; i + lag < n; i++) {
+      final a = samples[i];
+      final b = samples[i + lag];
+      dot += a * b;
+      e1 += a * a;
+      e2 += b * b;
+    }
+    final denom = math.sqrt(e1 * e2);
+    corr[lag] = denom == 0 ? 0.0 : dot / denom;
+  }
+
+  var best = 0.0;
+  for (var lag = minLag; lag <= maxLag; lag++) {
+    if (corr[lag] > best) best = corr[lag];
+  }
+  if (best < minConfidence) {
+    return PitchReading(hz: null, volume: rms, confidence: best);
+  }
+
+  // Take the first strong peak, so we do not pick double the period.
+  var chosen = -1;
+  for (var lag = minLag; lag <= maxLag; lag++) {
+    final isPeak = corr[lag] >= corr[lag - 1] && corr[lag] >= corr[lag + 1];
+    if (isPeak && corr[lag] >= 0.9 * best) {
+      chosen = lag;
+      break;
+    }
+  }
+  if (chosen < 0) {
+    return PitchReading(hz: null, volume: rms, confidence: best);
+  }
+
+  // Refine between samples using a parabola through the 3 nearest points.
+  final y0 = corr[chosen - 1];
+  final y1 = corr[chosen];
+  final y2 = corr[chosen + 1];
+  final curve = y0 - 2 * y1 + y2;
+  final shift = curve == 0 ? 0.0 : 0.5 * (y0 - y2) / curve;
+
+  return PitchReading(
+    hz: sampleRate / (chosen + shift),
+    volume: rms,
+    confidence: best.clamp(0.0, 1.0),
+  );
+}
+
+/// Everything the app needs for one moment of voice.
+class VoiceFrame {
+  const VoiceFrame({
+    required this.pitchHz,
+    required this.normalizedPitch,
+    required this.volume,
+    required this.steadiness,
+    required this.confidence,
+  });
+
+  /// Smoothed pitch in Hz, null when silent.
+  final double? pitchHz;
+
+  /// Pitch mapped to 0..1 (0 when silent). Use for trail height and color.
+  final double normalizedPitch;
+
+  /// Loudness from 0 to 1.
+  final double volume;
+
+  /// 0 to 1, 1 = very steady. 0 when silent.
+  final double steadiness;
+
+  /// How clear the pitch is, 0 to 1.
+  final double confidence;
+}
+
+/// Feed it microphone chunks (PCM16 bytes) and get a [VoiceFrame] back.
+class PitchTracker {
+  PitchTracker({
+    this.sampleRate = 16000,
+    this.windowSize = 1024,
+    this.historySize = 20,
+  });
+
+  final int sampleRate;
+  final int windowSize;
+  final int historySize;
+
+  final PitchSmoother _smoother = PitchSmoother();
+  final List<double> _buffer = [];
+  final List<double> _history = [];
+
+  VoiceFrame push(List<int> pcm16Bytes) {
+    _buffer.addAll(pcm16BytesToSamples(pcm16Bytes));
+    if (_buffer.length > windowSize) {
+      _buffer.removeRange(0, _buffer.length - windowSize);
+    }
+
+    final reading = detectPitch(_buffer, sampleRate: sampleRate);
+    final smoothed = _smoother.add(reading.hz);
+
+    if (smoothed == null) {
+      _history.clear();
+    } else {
+      _history.add(smoothed);
+      if (_history.length > historySize) _history.removeAt(0);
+    }
+
+    return VoiceFrame(
+      pitchHz: smoothed,
+      normalizedPitch: smoothed == null ? 0.0 : normalizePitch(smoothed),
+      // Speech RMS is small, so scale it up. Tune this on a real mic.
+      volume: (reading.volume * 4).clamp(0.0, 1.0),
+      steadiness: smoothed == null ? 0.0 : steadiness(_history),
+      confidence: reading.confidence,
+    );
+  }
+
+  void reset() {
+    _buffer.clear();
+    _history.clear();
+    _smoother.add(null);
+  }
+}
+
+===== D:\Project\VoiceTrail\voxora_engine\lib\voxora_engine.dart =====
+/// Voxora voice engine: smoothing, steadiness and pitch normalizing.
+/// Pitch values are in Hz. null means silence.
+library;
+export 'dtw.dart';
+
+/// Smooths pitch readings using the median of the last few values,
+/// so one sudden spike does not move the trail.
+class PitchSmoother {
+  PitchSmoother({this.windowSize = 5});
+
+  final int windowSize;
+  final List<double> _window = [];
+
+  /// Add a new reading. Returns the smoothed pitch, or null on silence.
+  double? add(double? hz) {
+    if (hz == null || hz <= 0) {
+      _window.clear();
+      return null;
+    }
+    _window.add(hz);
+    if (_window.length > windowSize) _window.removeAt(0);
+
+    final sorted = [..._window]..sort();
+    final mid = sorted.length ~/ 2;
+    if (sorted.length.isOdd) return sorted[mid];
+    return (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+}
+
+/// Steadiness score from 0 to 1. 1 = very steady, 0 = very shaky.
+/// Based on how much the recent pitch readings vary around their average.
+double steadiness(List<double> recentHz, {double maxVariation = 0.15}) {
+  if (recentHz.length < 2) return 1.0;
+  final mean = recentHz.reduce((a, b) => a + b) / recentHz.length;
+  if (mean <= 0) return 0.0;
+
+  var sumSquares = 0.0;
+  for (final v in recentHz) {
+    sumSquares += (v - mean) * (v - mean);
+  }
+  final std = _sqrt(sumSquares / recentHz.length);
+  final variation = std / mean;
+  final score = 1.0 - (variation / maxVariation);
+  return score.clamp(0.0, 1.0);
+}
+
+/// Converts a pitch in Hz to a value between 0 and 1.
+/// Anything below minHz gives 0, anything above maxHz gives 1.
+double normalizePitch(double hz, {double minHz = 80, double maxHz = 400}) {
+  return ((hz - minHz) / (maxHz - minHz)).clamp(0.0, 1.0);
+}
+
+double _sqrt(double x) {
+  if (x <= 0) return 0;
+  var guess = x / 2;
+  for (var i = 0; i < 30; i++) {
+    guess = (guess + x / guess) / 2;
+  }
+  return guess;
+}

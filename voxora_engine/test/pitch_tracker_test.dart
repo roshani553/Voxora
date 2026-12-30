@@ -7,10 +7,16 @@ List<double> sine(double hz, {int n = 1024, int sr = 16000, double amp = 0.5}) {
   return List.generate(n, (i) => amp * math.sin(2 * math.pi * hz * i / sr));
 }
 
-List<int> sineBytes(double hz, int samples, {int offset = 0, int sr = 16000}) {
+List<int> sineBytes(
+  double hz,
+  int samples, {
+  int offset = 0,
+  int sr = 16000,
+  double amp = 0.5,
+}) {
   final bytes = <int>[];
   for (var i = 0; i < samples; i++) {
-    final v = (0.5 * 32767 * math.sin(2 * math.pi * hz * (i + offset) / sr))
+    final v = (amp * 32767 * math.sin(2 * math.pi * hz * (i + offset) / sr))
         .round();
     final u = v < 0 ? v + 65536 : v;
     bytes
@@ -34,6 +40,11 @@ void main() {
 
     test('finds 300 Hz', () {
       expect(detectPitch(sine(300)).hz, closeTo(300, 2));
+    });
+
+    test('removes DC offset before estimating pitch', () {
+      final offsetSignal = sine(200).map((sample) => sample + 0.2).toList();
+      expect(detectPitch(offsetSignal).hz, closeTo(200, 2));
     });
 
     test('silence gives null', () {
@@ -68,6 +79,51 @@ void main() {
       final frame = tracker.push(List<int>.filled(640, 0));
       expect(frame.pitchHz, isNull);
       expect(frame.steadiness, 0.0);
+    });
+
+    test('pitch detection resumes after silence', () {
+      final tracker = PitchTracker();
+      for (var i = 0; i < 8; i++) {
+        tracker.push(sineBytes(200, 160, offset: i * 160));
+      }
+      late VoiceFrame silent;
+      for (var i = 0; i < 8; i++) {
+        silent = tracker.push(List<int>.filled(640, 0));
+      }
+      expect(silent.pitchHz, isNull);
+
+      VoiceFrame? resumed;
+      for (var i = 0; i < 8; i++) {
+        resumed = tracker.push(sineBytes(300, 160, offset: i * 160));
+      }
+      expect(resumed!.pitchHz, closeTo(300, 3));
+    });
+
+    test('pitch follows a pitch change while speech continues', () {
+      final tracker = PitchTracker();
+      for (var i = 0; i < 8; i++) {
+        tracker.push(sineBytes(200, 160, offset: i * 160));
+      }
+
+      VoiceFrame? changed;
+      for (var i = 0; i < 8; i++) {
+        changed = tracker.push(sineBytes(300, 160, offset: i * 160));
+      }
+      expect(changed!.pitchHz, closeTo(300, 3));
+    });
+
+    test('volume reflects input amplitude', () {
+      final quietTracker = PitchTracker();
+      final loudTracker = PitchTracker();
+      VoiceFrame? quiet;
+      VoiceFrame? loud;
+      for (var i = 0; i < 8; i++) {
+        quiet = quietTracker.push(
+          sineBytes(200, 160, offset: i * 160, amp: 0.2),
+        );
+        loud = loudTracker.push(sineBytes(200, 160, offset: i * 160, amp: 0.7));
+      }
+      expect(loud!.volume, greaterThan(quiet!.volume));
     });
   });
 }

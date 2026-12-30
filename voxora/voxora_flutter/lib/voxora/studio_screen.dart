@@ -1,11 +1,13 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:record/record.dart';
+import 'package:voxora_engine/pitch_tracker.dart' as audio;
+import 'png_download_stub.dart'
+    if (dart.library.html) 'png_download_web.dart' as png_download;
 import 'theme.dart';
-import 'voice_source.dart';
 
 enum Brush { wave, glow, pulse }
 
@@ -25,56 +27,234 @@ class StudioScreen extends StatefulWidget {
 }
 
 class _StudioScreenState extends State<StudioScreen> {
-  final VoiceSource source = MockVoiceSource();
   final boundary = GlobalKey();
   final dabs = <Dab>[];
-  Timer? timer;
+  final audio.PitchTracker _tracker = audio.PitchTracker();
+  AudioRecorder? _recorder;
+  StreamSubscription<Uint8List>? _audioSubscription;
+  bool _starting = false;
+  bool _stopping = false;
+  bool _exporting = false;
   Brush brush = Brush.wave;
   Color color = Vx.cyan;
-  VoiceFrame frame = const VoiceFrame(0, 0, 0);
-  int tick = 0;
+  audio.VoiceFrame frame = const audio.VoiceFrame(
+    pitchHz: null,
+    normalizedPitch: 0,
+    volume: 0,
+    steadiness: 0,
+    confidence: 0,
+  );
+  int _dabCount = 0;
+  int _artRevision = 0;
 
-  void toggle() {
-    if (timer != null) {
-      timer!.cancel();
-      setState(() => timer = null);
+  Future<void> toggle() async {
+    if (_starting || _stopping) return;
+    if (_recorder != null) {
+      await _stopRecording();
       return;
     }
+
+    setState(() => _starting = true);
+    final recorder = AudioRecorder();
+    var recorderStarted = false;
+    var keepRecorder = false;
+    try {
+      if (!await recorder.hasPermission()) {
+        _showMessage('Microphone permission was denied.');
+        return;
+      }
+
+      final stream = await recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+          noiseSuppress: true,
+        ),
+      );
+      recorderStarted = true;
+      if (!mounted) return;
+
+      _tracker.reset();
+      _recorder = recorder;
+      _audioSubscription = stream.listen(
+        (samples) {
+          if (identical(_recorder, recorder)) _processAudio(samples);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('Voice audio stream failed: $error');
+          if (identical(_recorder, recorder)) {
+            _showMessage('Microphone audio could not be processed.');
+            unawaited(_stopRecording());
+          }
+        },
+        onDone: () {
+          if (identical(_recorder, recorder)) {
+            unawaited(_stopRecording());
+          }
+        },
+        cancelOnError: true,
+      );
+      keepRecorder = true;
+      setState(() {});
+    } on PlatformException catch (error, stackTrace) {
+      debugPrint('Could not start microphone capture: $error\n$stackTrace');
+      _showMessage('Could not start the microphone.');
+    } on Exception catch (error, stackTrace) {
+      debugPrint('Could not start microphone capture: $error\n$stackTrace');
+      _showMessage('Could not start the microphone.');
+    } finally {
+      if (!keepRecorder) {
+        await _releaseRecorder(recorder, stopFirst: recorderStarted);
+      }
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  void _processAudio(Uint8List samples) {
+    final next = _tracker.push(samples);
     setState(() {
-      timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-        setState(() {
-          tick++;
-          frame = source.read(tick * 0.05);
-          final jitter = math.sin(tick * 2.0) * (1 - frame.stability) * 0.15;
-          dabs.add(Dab(Offset((tick % 200) / 200, 1 - frame.pitch + jitter),
-              3 + frame.volume * 14, color, brush));
-          if (dabs.length > 1500) dabs.removeAt(0);
-        });
-      });
+      frame = next;
+      if (next.pitchHz != null) {
+        dabs.add(
+          Dab(
+            Offset((_dabCount++ % 200) / 200, 1 - next.normalizedPitch),
+            3 + next.volume * 14,
+            color,
+            brush,
+          ),
+        );
+        _artRevision++;
+        if (dabs.length > 1500) dabs.removeAt(0);
+      }
     });
   }
 
-  Future<void> export() async {
-    final render = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
-    final image = await render.toImage(pixelRatio: 2);
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null || !mounted) return;
-    if (widget.onExport != null) await widget.onExport!(data.buffer.asUint8List());
+  Future<void> _stopRecording() async {
+    final recorder = _recorder;
+    if (recorder == null || _stopping) return;
+
+    _stopping = true;
+    _recorder = null;
+    final subscription = _audioSubscription;
+    _audioSubscription = null;
+    _tracker.reset();
+    if (mounted) {
+      setState(() {
+        frame = const audio.VoiceFrame(
+          pitchHz: null,
+          normalizedPitch: 0,
+          volume: 0,
+          steadiness: 0,
+          confidence: 0,
+        );
+      });
+    }
+
+    try {
+      await subscription?.cancel();
+    } finally {
+      try {
+        await _releaseRecorder(recorder, stopFirst: true);
+      } finally {
+        _stopping = false;
+        if (mounted) setState(() {});
+      }
+    }
+  }
+
+  Future<void> _releaseRecorder(
+    AudioRecorder recorder, {
+    required bool stopFirst,
+  }) async {
+    if (stopFirst) {
+      try {
+        await recorder.stop();
+      } on PlatformException catch (error, stackTrace) {
+        debugPrint('Could not stop microphone capture: $error\n$stackTrace');
+      }
+    }
+    try {
+      await recorder.dispose();
+    } on PlatformException catch (error, stackTrace) {
+      debugPrint('Could not release microphone capture: $error\n$stackTrace');
+    }
+  }
+
+  void _showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(widget.onExport == null
-            ? 'PNG created, but file saving is not connected yet'
-            : 'PNG exported')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> export() async {
+    if (_exporting) return;
+    if (dabs.isEmpty) {
+      _showMessage('Canvas is empty. Paint something before exporting.');
+      return;
+    }
+
+    _exporting = true;
+    ui.Image? image;
+    try {
+      final render = boundary.currentContext?.findRenderObject();
+      if (render is! RenderRepaintBoundary) {
+        throw Exception('The artwork canvas is not available.');
+      }
+      image = await render.toImage();
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null || data.lengthInBytes == 0) {
+        throw Exception('Could not encode the artwork as a PNG.');
+      }
+      final png = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+
+      if (widget.onExport != null) {
+        await widget.onExport!(png);
+      } else {
+        await png_download.downloadPng(png, 'voxora-voice-artwork.png');
+      }
+      _showMessage('PNG exported');
+    } on UnsupportedError catch (error, stackTrace) {
+      debugPrint('PNG download is unavailable on this platform: $error\n$stackTrace');
+      _showMessage('PNG download is only available in a browser.');
+    } on Exception catch (error, stackTrace) {
+      debugPrint('Could not export artwork: $error\n$stackTrace');
+      _showMessage('Could not export the PNG. Please try again.');
+    } finally {
+      try {
+        image?.dispose();
+      } finally {
+        _exporting = false;
+      }
+    }
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    final subscription = _audioSubscription;
+    _audioSubscription = null;
+    final recorder = _recorder;
+    _recorder = null;
+    unawaited(() async {
+      try {
+        await subscription?.cancel();
+      } finally {
+        if (recorder != null) {
+          await _releaseRecorder(recorder, stopFirst: true);
+        }
+      }
+    }());
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => VxPage(children: [
+  Widget build(BuildContext context) {
+    final recording = _recorder != null;
+    return VxPage(children: [
         const PageHeader('Voice Painting Studio', 'Paint with your voice. Demo audio only.'),
         Container(
           clipBehavior: Clip.antiAlias,
@@ -89,7 +269,7 @@ class _StudioScreenState extends State<StudioScreen> {
             child: Container(
               height: MediaQuery.of(context).size.width < 600 ? 300 : 380,
               color: Vx.surface,
-              child: ClipRect(child: CustomPaint(painter: _Art(dabs))),
+              child: ClipRect(child: CustomPaint(painter: _Art(dabs, _artRevision))),
             ),
           ),
         ),
@@ -116,28 +296,34 @@ class _StudioScreenState extends State<StudioScreen> {
             ),
         ]),
         EvenGrid(minWidth: 96, children: [
-          Metric('Pitch', '${(frame.pitch * 100).round()}%'),
+          Metric('Pitch', '${(frame.normalizedPitch * 100).round()}%'),
           Metric('Volume', '${(frame.volume * 100).round()}%'),
-          Metric('Steadiness', '${(frame.stability * 100).round()}%'),
+          Metric('Steadiness', '${(frame.steadiness * 100).round()}%'),
         ]),
-        GradientButton(timer == null ? 'Start demo' : 'Stop',
-            icon: timer == null ? Icons.mic_rounded : Icons.stop_rounded, onTap: toggle),
+        GradientButton(recording ? 'Stop' : 'Start demo',
+            icon: recording ? Icons.stop_rounded : Icons.mic_rounded,
+            onTap: toggle),
         Wrap(alignment: WrapAlignment.center, spacing: 12, children: [
           GradientButton('Clear',
               icon: Icons.delete_outline_rounded,
               kind: ButtonKind.secondary,
-              onTap: () => setState(dabs.clear)),
+              onTap: () => setState(() {
+                dabs.clear();
+                _artRevision++;
+              })),
           GradientButton('Export PNG',
               icon: Icons.download_rounded,
               kind: ButtonKind.secondary,
               onTap: export),
         ]),
       ]);
+  }
 }
 
 class _Art extends CustomPainter {
-  _Art(this.dabs);
+  _Art(this.dabs, this.revision);
   final List<Dab> dabs;
+  final int revision;
   @override
   void paint(Canvas canvas, Size s) {
     Offset at(Dab d) => Offset(d.pos.dx * s.width, d.pos.dy * s.height);
@@ -160,5 +346,5 @@ class _Art extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Art old) => true;
+  bool shouldRepaint(_Art old) => old.revision != revision;
 }
